@@ -1,0 +1,114 @@
+name: Offline dependency audit
+
+on:
+  pull_request:
+  push:
+    branches: [master]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: offline-dependency-audit-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # Public ecosystem databases only. Add other supported ecosystems here.
+      OSV_ECOSYSTEMS: npm
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - name: Prepare the verified scanner and public databases
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$RUNNER_TEMP/osv-image"
+          mkdir -p "$image" "$RUNNER_TEMP/osv-db/osv-scalibr" "$RUNNER_TEMP/osv-results" "$RUNNER_TEMP/osv-fixture" "$RUNNER_TEMP/osv-extra"
+          curl --fail --silent --show-error --location \
+            https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64 \
+            --output "$image/osv-scanner"
+          echo "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f  $image/osv-scanner" | sha256sum --check
+          chmod 0555 "$image/osv-scanner"
+          printf 'FROM scratch\nCOPY osv-scanner /osv-scanner\nENTRYPOINT ["/osv-scanner"]\n' > "$image/Dockerfile"
+          docker build --network=none --tag local/offline-osv:2.8.1 "$image"
+          for ecosystem in $OSV_ECOSYSTEMS; do
+            case "$ecosystem" in npm|PyPI|Maven|Go|Rust|RubyGems|Packagist|NuGet|GIT|SwiftURL) ;; *) exit 2 ;; esac
+            mkdir -p "$RUNNER_TEMP/osv-db/osv-scalibr/$ecosystem"
+            curl --fail --silent --show-error --location \
+              "https://osv-vulnerabilities.storage.googleapis.com/$ecosystem/all.zip" \
+              --output "$RUNNER_TEMP/osv-db/osv-scalibr/$ecosystem/all.zip"
+            unzip -tqq "$RUNNER_TEMP/osv-db/osv-scalibr/$ecosystem/all.zip"
+          done
+      - name: Verify detection with networking disabled
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - <<'PYCODE'
+          import json, os
+          from pathlib import Path
+          fixture = Path(os.environ['RUNNER_TEMP']) / 'osv-fixture/package-lock.json'
+          fixture.write_text(json.dumps({'name': 'private-offline-fixture', 'lockfileVersion': 3, 'packages': {'': {'name': 'private-offline-fixture'}, 'node_modules/semver': {'version': '7.8.5'}}}))
+          PYCODE
+          set +e
+          docker run --rm --network=none --user="$(id -u):$(id -g)" --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=512m \
+            -e OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/db \
+            -v "$RUNNER_TEMP/osv-db:/db:ro" -v "$RUNNER_TEMP/osv-fixture:/source:ro" -v "$RUNNER_TEMP/osv-results:/results" \
+            local/offline-osv:2.8.1 scan source --offline --no-resolve --format=json --output=/results/fixture-affected.json /source
+          result=$?
+          set -e
+          test "$result" = 1
+          python3 - <<'PYCODE'
+          import json, os
+          from pathlib import Path
+          root = Path(os.environ['RUNNER_TEMP'])
+          assert 'GHSA-rfgr-cjwv-66j6' in (root / 'osv-results/fixture-affected.json').read_text()
+          path = root / 'osv-fixture/package-lock.json'
+          data = json.loads(path.read_text())
+          data['packages']['node_modules/semver']['version'] = '7.8.6'
+          path.write_text(json.dumps(data))
+          PYCODE
+          docker run --rm --network=none --user="$(id -u):$(id -g)" --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=512m \
+            -e OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/db \
+            -v "$RUNNER_TEMP/osv-db:/db:ro" -v "$RUNNER_TEMP/osv-fixture:/source:ro" -v "$RUNNER_TEMP/osv-results:/results" \
+            local/offline-osv:2.8.1 scan source --offline --no-resolve --format=json --output=/results/fixture-patched.json /source
+      - name: Preserve custom hashed requirements for standard extraction
+        shell: bash
+        run: |
+          python3 - <<'PYCODE'
+          import os, shutil, subprocess
+          from pathlib import Path
+          root = Path.cwd().resolve()
+          paths = subprocess.check_output(['git', 'ls-files', '-z']).decode().split('\0')
+          for index, value in enumerate(filter(None, paths)):
+              source = root / value
+              if source.name.startswith('requirements') and source.suffix == '.lock':
+                  if source.is_symlink() or not source.resolve().is_relative_to(root):
+                      raise ValueError('Refuse a requirements lock outside the tracked source tree')
+                  target = Path(os.environ['RUNNER_TEMP']) / 'osv-extra' / str(index) / 'requirements.txt'
+                  target.parent.mkdir(parents=True, exist_ok=True)
+                  shutil.copyfile(source, target)
+          PYCODE
+      - name: Audit tracked source without network access or package execution
+        shell: bash
+        run: |
+          docker run --rm --network=none --user="$(id -u):$(id -g)" --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=512m \
+            -e OSV_SCANNER_LOCAL_DB_CACHE_DIRECTORY=/db \
+            -v "$RUNNER_TEMP/osv-db:/db:ro" -v "$GITHUB_WORKSPACE:/source:ro" \
+            -v "$RUNNER_TEMP/osv-extra:/extra:ro" -v "$RUNNER_TEMP/osv-results:/results" \
+            local/offline-osv:2.8.1 scan source --offline --no-resolve --recursive --all-packages --format=json --output=/results/dependency-audit.json /source /extra
+      - name: Preserve audit results within the repository audience
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: dependency-audit-results
+          path: ${{ runner.temp }}/osv-results/*.json
+          if-no-files-found: error

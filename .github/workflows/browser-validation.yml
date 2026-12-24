@@ -1,0 +1,40 @@
+name: Isolated static page validation
+on:
+  pull_request:
+  push:
+    branches: [master]
+permissions:
+  contents: read
+jobs:
+  browser:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+        with:
+          node-version-file: .nvmrc
+          package-manager-cache: false
+      - name: Prepare only the locked public browser dependency
+        run: |
+          set -euo pipefail
+          test "$(node --version)" = v26.15.1
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Exercise tracked pages without network access or provider accounts
+        run: |
+          set -euo pipefail
+          node_home=$(dirname "$(dirname "$(command -v node)")")
+          docker run --rm --network=none --user="$(id -u):$(id -g)" --read-only --cap-drop=ALL --security-opt=no-new-privileges --pids-limit=1024 --memory=4g --cpus=2 --shm-size=1g \
+            --tmpfs /tmp:rw,nosuid,nodev,size=1g -e HOME=/tmp -e PATH="$node_home/bin:/usr/local/bin:/usr/bin:/bin" \
+            -v "$node_home:$node_home:ro" -v "$GITHUB_WORKSPACE:/source:rw" -w /source \
+            mcr.microsoft.com/playwright:v1.66.1-noble@sha256:6e51ecafc37cbc4a35e851b5610767561f89e7f0de7d2e91032b74a24f854199 \
+            node --test test/browser.test.mjs
+      - name: Preserve synthetic page evidence
+        if: always()
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6
+        with:
+          name: synthetic-static-page-results
+          path: test-results/*.png
+          if-no-files-found: warn
