@@ -48,6 +48,7 @@ function Pinboard_Linkroll() {
 
     var row = document.createElement('li');
     row.className = 'pin-item';
+    row.style.overflowWrap = 'anywhere';
     var paragraph = document.createElement('p');
     var title = document.createElement(href ? 'a' : 'span');
     title.className = 'pin-title';

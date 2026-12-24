@@ -102,6 +102,7 @@ for (const [device, viewport] of [['desktop', {width:1280,height:800}], ['mobile
       assert.equal(await rows.nth(2).locator('.pin-title').getAttribute('href'),null);
       assert.equal(await page.locator('#synthetic-linkroll svg, #synthetic-linkroll script, #synthetic-linkroll img').count(),0);
       assert.notEqual(await page.evaluate(()=>window.pinboardInjected),true);
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= window.innerWidth),true,'Bookmark content must wrap within the viewport');
       await page.locator('#synthetic-linkroll').screenshot({path:path.join(root,'test-results',device+'-bookmark-text.png')});
       await page.evaluate(()=>pinboardNS_show_bmarks([{d:'Replacement',u:'https://example.invalid/replacement',t:[]}]));
       assert.equal(await page.locator('#synthetic-linkroll .pin-item').count(),1);
