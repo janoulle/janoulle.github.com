@@ -23,3 +23,11 @@ bundle identities or the deployed site. Live Pages publication, HTTPS enforcemen
 and current provider integrations remain separate operational verification.
 The existing Pages site publishes `master`, so merging changes its public content.
 Do not describe local or hosted fixture results as a production deployment.
+
+
+The retained bookmark widget creates DOM nodes and sets text content instead
+of building HTML from feed fields. Normal HTTP/HTTPS bookmark links remain
+available; script, malformed and credential-bearing URLs stay plain text.
+Tag path values use the standard URI encoder. Synthetic desktop/mobile checks
+exercise the actual script with markup-like labels and notes, unsafe URLs,
+replacement and empty states. They do not contact Pinboard or read bookmarks.
